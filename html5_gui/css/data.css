@@ -1,0 +1,175 @@
+/* Data channel: file sending controls and file transfer bubbles.
+ *
+ * Colours here are chosen for contrast: all text is at least 4.5:1
+ * against its background (WCAG 2.1 AA), and controls have a visible
+ * border so they do not depend on colour to be found.
+ */
+
+/* --- "Send File" button, next to "Send Message" --- */
+.file-button {
+	padding: 0.8rem 1rem;
+	background: #14213d;               /* white text on this is 15:1 */
+	border: 2px solid #ffffff;
+	border-radius: 12px;
+	color: #ffffff;
+	cursor: pointer;
+	height: 45px;
+	font-size: 1.2rem;
+	font-weight: 600;
+	white-space: nowrap;
+}
+
+.file-button:hover:not(:disabled) {
+	background: #1f3460;
+}
+
+.file-button:disabled {
+	opacity: 0.5;
+	cursor: not-allowed;
+}
+
+/* --- Confirmation panel shown after a file is chosen --- */
+.file-confirm {
+	margin-top: 0.75rem;
+	padding: 1rem;
+	background: #14213d;
+	border: 2px solid #ffffff;
+	border-radius: 12px;
+	color: #ffffff;
+}
+
+.file-confirm[hidden] {
+	display: none;
+}
+
+.file-confirm-title {
+	font-size: 1.1rem;
+	font-weight: 700;
+	margin-bottom: 0.4rem;
+}
+
+.file-confirm-problem {
+	margin-top: 0.5rem;
+	padding: 0.5rem 0.75rem;
+	border-left: 6px solid #ffb4ab;
+	background: #3a0f0f;
+	font-weight: 600;
+}
+
+.file-confirm-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0.75rem;
+	margin-top: 0.9rem;
+}
+
+/* --- Buttons and links inside the panel and inside transfer bubbles --- */
+.file-action-button {
+	display: inline-block;
+	padding: 0.5rem 0.9rem;
+	min-height: 44px;                  /* comfortable touch target */
+	background: #ffffff;
+	color: #14213d;                    /* 15:1 */
+	border: 2px solid #ffffff;
+	border-radius: 8px;
+	font-size: 1rem;
+	font-weight: 700;
+	text-decoration: underline;
+	cursor: pointer;
+}
+
+.file-action-button.secondary {
+	background: transparent;
+	color: #ffffff;
+	text-decoration: none;
+}
+
+.file-action-button:hover {
+	background: #dbe7ff;
+	color: #14213d;
+}
+
+/* --- File transfer bubble in the message history --- */
+.message.file-transfer,
+.message.outgoing.file-transfer,
+.message.incoming.file-transfer {
+	background: #14213d;
+	border: 2px solid rgba(255, 255, 255, 0.6);
+	color: #ffffff;
+	min-width: min(26rem, 90%);
+}
+
+.file-transfer-title {
+	font-weight: 700;
+	overflow-wrap: anywhere;           /* long file names wrap instead of overflowing */
+}
+
+.file-transfer-progress {
+	display: block;
+	width: 100%;
+	height: 1rem;
+	margin: 0.5rem 0;
+	accent-color: #8ab4ff;
+}
+
+.file-transfer-progress[hidden] {
+	display: none;
+}
+
+.file-transfer-status {
+	overflow-wrap: anywhere;
+}
+
+/* The state word is also marked by a left border whose style differs,
+   not just its colour: solid = good, dashed = needs attention. */
+.message.file-transfer[data-state="complete"],
+.message.file-transfer[data-state="sent"] {
+	border-left: 8px solid #7ee2a8;
+}
+
+.message.file-transfer[data-state="incomplete"],
+.message.file-transfer[data-state="failed"],
+.message.file-transfer[data-state="cancelled"] {
+	border-left: 8px dashed #ffb4ab;
+}
+
+.file-transfer-actions {
+	margin-top: 0.6rem;
+}
+
+.file-transfer-actions:empty {
+	display: none;
+}
+
+/* --- Drop target highlight while dragging a file over the chat panel --- */
+.file-drag-over {
+	outline: 4px dashed #ffffff;
+	outline-offset: -8px;
+}
+
+/* --- Network interface status line --- */
+.data-network-status {
+	font-size: 0.9rem;
+	margin-top: 0.25rem;
+}
+
+.data-network-status[hidden] {
+	display: none;
+}
+
+@media (prefers-contrast: more) {
+	.message.file-transfer,
+	.file-confirm {
+		background: #000000;
+		border-color: #ffffff;
+	}
+}
+
+@media (max-width: 600px) {
+	.message-input-form {
+		flex-wrap: wrap;
+	}
+	.file-button {
+		flex: 1;
+	}
+}

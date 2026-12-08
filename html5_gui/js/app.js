@@ -82,6 +82,7 @@ function updateConnectionStatus(connected) {
 		messageInput.disabled = false;
 		sendButton.disabled = false;
 		messageInput.placeholder = 'Type your message...';
+		if (typeof updateFileControls === 'function') updateFileControls(true);
 
 		// Accessibility announcements
 		if (typeof accessibilityAnnouncer !== 'undefined' && accessibilityAnnouncer) {
@@ -97,6 +98,7 @@ function updateConnectionStatus(connected) {
 		connectionStat.style.color = 'var(--error-color)';
 		currentStation = 'DISCONNECTED';
 		document.getElementById('current-station').textContent = currentStation;
+		if (typeof updateFileControls === 'function') updateFileControls(false);
 		
 		// Disable chat controls
 		pttButton.disabled = true;
@@ -134,6 +136,13 @@ function loadMessageHistory(messages) {
 		// Handle command results from history
 		if (messageData.type === 'command_result') {
 			handleCommandResult(messageData);
+			return;
+		}
+
+		// Handle file transfers from history, through the same function
+		// that renders live updates (one path, one appearance)
+		if (messageData.type === 'file_transfer') {
+			handleFileTransferUpdate(messageData, true);
 			return;
 		}
 
@@ -308,6 +317,10 @@ function updateSystemStatus(data) {
 function populateStatusFromData(status) {
 	currentStation = status.station_id || 'DISCONNECTED';
 	document.getElementById('current-station').textContent = currentStation;
+
+	if (typeof updateDataChannelInfo === 'function') {
+		updateDataChannelInfo(status.data_channel);
+	}
 	
 	if (status.config) {
 		const targetIpElement = document.getElementById('target-ip');

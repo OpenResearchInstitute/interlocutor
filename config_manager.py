@@ -350,6 +350,61 @@ class UserInterfaceConfig:
 
 
 @dataclass
+class DataConfig:
+	"""Data channel settings (priority 4 traffic: file transfer and TUN)"""
+	# Backlog limit for packets pushed by the network interface. 16 kB is
+	# about five seconds of air time. When full, new packets are dropped.
+	max_backlog_bytes: int = 16384
+
+	# File transfer
+	receive_dir: str = "received_files"   # where verified received files are saved
+	max_file_bytes: int = 1048576         # largest file to send or accept (1 MB is about 7 minutes)
+	frames_per_chunk: int = 2             # 40 ms frames per file piece
+
+	# TUN network interface (Linux only, off unless asked for)
+	tun_enabled: bool = False
+	tun_name: str = "opv0"
+	tun_address: str = "auto"             # "auto" (random once, then saved) or e.g. "10.1.2.3/8"
+	tun_mtu: int = 576
+	tun_configure: bool = True            # set address/MTU and bring up (needs root)
+
+	def to_dict(self) -> Dict[str, Any]:
+		"""Convert to dictionary for YAML serialization"""
+		return {
+			'max_backlog_bytes': self.max_backlog_bytes,
+			'file_transfer': {
+				'receive_dir': self.receive_dir,
+				'max_file_bytes': self.max_file_bytes,
+				'frames_per_chunk': self.frames_per_chunk,
+			},
+			'tun': {
+				'enabled': self.tun_enabled,
+				'name': self.tun_name,
+				'address': self.tun_address,
+				'mtu': self.tun_mtu,
+				'configure': self.tun_configure,
+			},
+		}
+
+	@classmethod
+	def from_dict(cls, data: Dict[str, Any]) -> 'DataConfig':
+		"""Create from dictionary (YAML loading)"""
+		config = cls()
+		config.max_backlog_bytes = data.get('max_backlog_bytes', config.max_backlog_bytes)
+		file_data = data.get('file_transfer', {}) or {}
+		config.receive_dir = file_data.get('receive_dir', config.receive_dir)
+		config.max_file_bytes = file_data.get('max_file_bytes', config.max_file_bytes)
+		config.frames_per_chunk = file_data.get('frames_per_chunk', config.frames_per_chunk)
+		tun_data = data.get('tun', {}) or {}
+		config.tun_enabled = tun_data.get('enabled', config.tun_enabled)
+		config.tun_name = tun_data.get('name', config.tun_name)
+		config.tun_address = tun_data.get('address', config.tun_address)
+		config.tun_mtu = tun_data.get('mtu', config.tun_mtu)
+		config.tun_configure = tun_data.get('configure', config.tun_configure)
+		return config
+
+
+@dataclass
 class OpulentVoiceConfig:
 	"""Complete configuration for Opulent Voice system - v2.0"""
 	# Station identification
@@ -363,6 +418,7 @@ class OpulentVoiceConfig:
 	debug: ConsoleConfig = field(default_factory=ConsoleConfig)  # Was DebugConfig
 	ui: UserInterfaceConfig = field(default_factory=UserInterfaceConfig)
 	gui: GUIConfig = field(default_factory=GUIConfig)
+	data: DataConfig = field(default_factory=DataConfig)
 	
 	# Metadata
 	config_version: str = "2.0"
@@ -395,6 +451,7 @@ class OpulentVoiceConfig:
 				'button_bounce_time': self.gpio.button_bounce_time,
 				'led_brightness': self.gpio.led_brightness,
 			},
+			'data': self.data.to_dict(),
 		}
 
 	@classmethod
@@ -473,6 +530,10 @@ class OpulentVoiceConfig:
 			config.gpio.button_bounce_time = gpio_data.get('button_bounce_time', config.gpio.button_bounce_time)
 			config.gpio.led_brightness = gpio_data.get('led_brightness', config.gpio.led_brightness)
 		
+		# Data channel section (file transfer and TUN network interface)
+		if 'data' in data and isinstance(data['data'], dict):
+			config.data = DataConfig.from_dict(data['data'])
+
 		# v1.x fallback: gui section (for transcription/tts if not at top level)
 		if 'gui' in data:
 			gui_data = data['gui']
@@ -647,6 +708,14 @@ class ConfigurationManager:
 		# UI settings
 		if hasattr(args, 'chat_only') and args.chat_only:
 			self.config.ui.chat_only_mode = True
+
+		# Data channel settings
+		if getattr(args, 'tun', False):
+			self.config.data.tun_enabled = True
+		if getattr(args, 'tun_address', None):
+			self.config.data.tun_address = args.tun_address
+		if getattr(args, 'receive_dir', None):
+			self.config.data.receive_dir = args.receive_dir
 
 		# IMPORTANT: Always return the config object
 		return self.config
@@ -834,6 +903,22 @@ hardware:
   # Advanced settings (edit manually if needed):
   button_bounce_time: 0.02        # Button debounce time (seconds)
   led_brightness: 1.0             # LED brightness (0.0 - 1.0)
+
+# =============================================================================
+# DATA CHANNEL SETTINGS (file transfer and network interface)
+# =============================================================================
+data:
+  max_backlog_bytes: 16384        # Most network-interface data allowed to wait (about 5 seconds)
+  file_transfer:
+    receive_dir: "received_files" # Where verified received files are saved
+    max_file_bytes: 1048576       # Largest file to send or accept (1 MB takes about 7 minutes)
+    frames_per_chunk: 2           # 40 ms frames per file piece (2 is a good balance)
+  tun:
+    enabled: false                # Network interface so any IP traffic can use the link (Linux only)
+    name: "opv0"                  # Interface name
+    address: "auto"               # "auto" (chosen at random once, saved in tun_address.yaml) or e.g. "10.1.2.3/8"
+    mtu: 576                      # Largest IP packet in bytes; keep this small
+    configure: true               # Set address/MTU and bring interface up (needs root)
 
 # =============================================================================
 # CONFIGURATION METADATA
@@ -1277,6 +1362,26 @@ Configuration:
 		help='Keepalive interval in seconds (computer targets only)'
 	)
 	
+	# Data channel settings
+	data_group = parser.add_argument_group('Data Channel (file transfer and network interface)')
+	data_group.add_argument(
+		'--tun',
+		action='store_true',
+		help='Turn on the opv0 network interface so any IP traffic can use the link (Linux only)'
+	)
+	data_group.add_argument(
+		'--tun-address',
+		type=str,
+		metavar='ADDRESS/PREFIX',
+		help='Address for the network interface, e.g. 10.1.2.3/8 (default: chosen at random once, then saved)'
+	)
+	data_group.add_argument(
+		'--receive-dir',
+		type=str,
+		metavar='DIR',
+		help='Directory where received files are saved (default: received_files)'
+	)
+
 	# UI/Mode settings
 	ui_group = parser.add_argument_group('User Interface')
 	ui_group.add_argument(

@@ -101,8 +101,19 @@ sudo apt-get install --yes libssl-dev zlib1g-dev libbz2-dev libreadline-dev libs
 ### Step 4: Install Audio System Dependencies
 
 ```bash
-sudo apt install python3-pyaudio build-essential portaudio19-dev python3-dev
+sudo apt install python3-pyaudio build-essential portaudio19-dev python3-dev libopus0 swig liblgpio-dev
 ```
+
+`swig` and `liblgpio-dev` are needed to build the `lgpio` package (the
+Raspberry Pi's button and LED), and `portaudio19-dev` to build `pyaudio`.
+If any one of them is missing, `pip3 install -r requirements.txt` in the
+next step stops with "Failed to build installable wheels" and installs
+**nothing**, not even the packages that would have built. Install the
+system packages, then run the `pip3` command again.
+
+Not on a Raspberry Pi? Use
+[Linux Desktop or Laptop Installation](#linux-desktop-or-laptop-installation)
+below instead of these steps.
 
 ### Step 5: Clone and Setup Interlocutor
 
@@ -126,6 +137,92 @@ There may be other Python packages required for your system. requirements.txt wi
 
 ---
 
+
+# Linux Desktop or Laptop Installation
+
+For Debian, Ubuntu and similar systems on an ordinary computer. Checked on
+Ubuntu 20.04 with Python 3.9 and on Ubuntu 24.04 with Python 3.13.
+
+### 1. Check your Python
+
+Interlocutor needs **Python 3.9 or newer**.
+
+```bash
+python3 --version
+```
+
+Ubuntu 20.04's own Python is 3.8, which is too old. Install a newer one
+first (pyenv, as in the Raspberry Pi steps above, or Miniforge/conda) and
+make sure `python3 --version` shows it before going on.
+
+### 2. Install the audio libraries
+
+```bash
+sudo apt update
+sudo apt install build-essential portaudio19-dev libopus0
+```
+
+### 3. Get Interlocutor and make a virtual environment
+
+```bash
+git clone https://github.com/OpenResearchInstitute/interlocutor
+cd interlocutor
+python3 -m venv orbital
+source orbital/bin/activate
+```
+
+Interlocutor refuses to start outside a Python virtual environment ("You
+need to run this code in a virtual environment"). **A conda environment
+does not count**, not even a named one. If you use conda, keep it active
+so that `python3` is your newer Python, and make the `venv` on top of it
+exactly as shown; your prompt will then show both names, for example
+`(orbital) (base)`.
+
+Run `source orbital/bin/activate` again in every new terminal.
+
+### 4. Install the Python packages, leaving out the Raspberry Pi one
+
+`requirements.txt` includes `lgpio`, which drives the Raspberry Pi's
+button and LED and often will not build on a PC ("command 'swig' failed").
+When it fails, `pip` installs nothing at all. A PC does not need it:
+
+```bash
+grep -v '^lgpio' requirements.txt > /tmp/requirements-pc.txt
+python3 -m pip install -r /tmp/requirements-pc.txt
+```
+
+Use `python3 -m pip`, not plain `pip`, so the packages go into the same
+Python that will run Interlocutor.
+
+Check that it worked:
+
+```bash
+python3 -c "import sounddevice, pyaudio, opuslib_next, multipart; print('packages ready')"
+```
+
+If that prints `ModuleNotFoundError`, the install step did not finish;
+scroll up through its output for the first error.
+
+### 5. Tell Interlocutor there is no Raspberry Pi hardware
+
+```bash
+export GPIOZERO_PIN_FACTORY=mock
+```
+
+Add that line to `~/.bashrc` to make it permanent.
+
+### 6. Start it
+
+```bash
+python3 interlocutor.py YOURCALL --web-interface
+```
+
+Then open `http://localhost:8000`. The first run asks you to choose and
+test a microphone and speakers. See
+[Connecting to the C++ modem on a PlutoSDR](#connecting-to-the-c-modem-on-a-plutosdr-opv-cxx-demod)
+for the options to add when using a radio.
+
+---
 
 # macOS Installation
 
@@ -184,22 +281,34 @@ source orbital/bin/activate
 
 ### 3. Install Python Dependencies
 
-Install the required packages step by step to handle build dependencies:
+Install everything in `requirements.txt` except `lgpio`, which is for the
+Raspberry Pi's button and LED and does not build on macOS:
 
 ```bash
-# Core dependencies that usually install cleanly
-pip install pyyaml numpy sounddevice fastapi uvicorn
-pip install 'uvicorn[standard]'
-
-# Audio processing libraries
-pip install opuslib_next
-
-# GPIO library (will use mock mode on macOS)
-pip install gpiozero
-
-# Try to install PyAudio (may require portaudio)
-pip install pyaudio
+grep -v '^lgpio' requirements.txt > /tmp/requirements-mac.txt
+python3 -m pip install -r /tmp/requirements-mac.txt
 ```
+
+Use `python3 -m pip`, not plain `pip`, so the packages go into the virtual
+environment you just activated.
+
+Check that it worked:
+
+```bash
+python3 -c "import sounddevice, pyaudio, opuslib_next, multipart; print('packages ready')"
+```
+
+If `pyaudio` fails to build, see "PyAudio Installation Issues" below. If
+`opuslib_next` cannot find the Opus library on an Apple Silicon Mac, tell
+it where Homebrew put it and try again:
+
+```bash
+export DYLD_FALLBACK_LIBRARY_PATH=/opt/homebrew/lib
+```
+
+(Earlier versions of this manual listed the packages one by one. That list
+is now too short: the web interface also needs `python-multipart`, for
+sending files, and Interlocutor will not start without it.)
 
 ### 4. Configure GPIO Mock Mode
 
@@ -294,8 +403,9 @@ These can be safely ignored on macOS since they're Linux-specific libraries:
 If you need to change audio devices later, delete any saved configuration and restart Interlocutor.
 
 ```bash
-# Remove saved config (if it exists)
-rm -f ~/.audio_config.yaml
+# Remove saved config (if it exists). It is kept in the directory
+# you start Interlocutor from, normally the interlocutor directory.
+rm -f audio_config.yaml
 
 # Restart with fresh device selection
 python3 interlocutor.py QUARTER --web-interface
@@ -307,6 +417,28 @@ Or run interlocutor.py with --setup-audio command line argument. See the Audio D
 ## Network Configuration
 
 For actual radio communication, you'll need to configure network targets. The default configuration attempts to connect to `192.168.2.152:57372`. Modify the configuration through the web interface or command-line arguments as needed.
+
+### Connecting to the C++ modem on a PlutoSDR (opv-cxx-demod)
+
+The [opv-cxx-demod](https://github.com/OpenResearchInstitute/opv-cxx-demod) modem and Interlocutor run on the same computer and talk over two local UDP ports. Interlocutor's defaults do not match the modem's, so give all four settings:
+
+```bash
+python3 interlocutor.py YOURCALL --web-interface --target-type modem \
+    -i 127.0.0.1 -p 57372 --listen-port 57373
+```
+
+| Setting | Value | Why |
+|---------|-------|-----|
+| `-i` (target IP) | `127.0.0.1` | The modem is on this computer |
+| `-p` (target port) | `57372` | Where the modem listens for frames to transmit |
+| `--listen-port` | `57373` | Where the modem sends frames it received |
+| `--target-type` | `modem` | The modem keeps the transmitter keyed between frames, so Interlocutor does not send keepalives |
+
+The same four settings can go in the `network:` section of a configuration file instead.
+
+Start Interlocutor from inside the `interlocutor` directory. It looks for its web pages (`html5_gui/`) and its saved audio choices (`audio_config.yaml`) relative to the directory you start it from.
+
+To try everything with no radio at all, see `scripts/opv-bench.sh` in opv-cxx-demod.
 
 ## Optional: Development Setup
 
@@ -621,16 +753,25 @@ Interlocutor implements the Opulent Voice protocol with sophisticated frame mana
 4. **DATA** (Priority 4): File transfers, low priority queue
 
 **Network Ports:**
-- **57372**: Network Transmitter port (configurable, connects to SDR/repeater)
-- **57373**: Audio frames
-- **57374**: Text frames  
-- **57375**: Control frames
+
+There are two different sets of port numbers, and they are easy to confuse.
+
+*Between Interlocutor and the modem or other computer* (set with `-p` and `--listen-port`):
+- **57372**: where Interlocutor sends complete frames (configurable)
+- **57372** by default, **57373** with the C++ PlutoSDR modem: where Interlocutor listens for received frames (configurable)
+
+*Inside each frame*, the UDP destination port says what kind of traffic the frame carries (fixed by the protocol):
+- **57373**: Voice
+- **57374**: Text
+- **57375**: Control
+- **57376**: File transfer (data)
+- anything else, and anything that is not UDP: data for the network interface
 
 ### Frame Structure
 
 All frames follow the Opulent Voice protocol format:
-- **Header**: 14 bytes (sync word + station ID + type + sequence + length + reserved)
-- **Payload**: Variable length data loaded up in 40 ms frames
+- **Header**: 12 bytes (station identifier 6 bytes + token 3 bytes + reserved 3 bytes)
+- **Payload**: 122 bytes, sent every 40 ms
 - **Encoding**: COBS (Consistent Overhead Byte Stuffing) framing
 - **Transport**: UDP over IP with RTP headers for audio, UDP over IP for control, text, and data
 
@@ -684,6 +825,108 @@ python3 interlocutor.py YOUR_CALLSIGN -c mystation.yaml
 - **Voice + Chat**: Normal operation with seamless integration
 - **Chat Only**: Keyboard-to-keyboard communication (similar to RTTY)
 - **Mixed Mode**: Operators can choose voice or text as appropriate
+
+---
+
+## Sending Data
+
+Opulent Voice carries data as well as voice and keyboard chat. Data has the lowest priority of the four kinds of traffic: it uses only the 40 ms frames that voice, control messages and chat are not using. With the channel to itself, data moves at roughly 2,500 to 3,000 bytes per second. That is slow by modern standards. A 100 kB file takes about 40 seconds; a 1 MB file takes about 7 minutes.
+
+Interlocutor offers two ways to send data. **Send File** needs no set-up and works on every platform. The **network interface** is for people who want ordinary network programs to use the radio link, and is Linux only.
+
+### You are responsible for what your station sends
+
+*(This section is for ORI to review and word as it sees fit.)*
+
+Interlocutor gives you a way to send data over amateur radio. What you send, to whom, and whether your licence and your country's rules permit it, is your decision and your responsibility as the station operator, exactly as it is for voice. Some facts about what the software does and does not do, to help you decide:
+
+- Every frame, including every data frame, carries your station identifier in the clear.
+- Interlocutor does not encrypt anything. File contents and file names are transmitted as they are.
+- The network interface transmits whatever IP packets your operating system and programs hand it. Many common programs encrypt their own traffic (web browsers using HTTPS, SSH, most messaging and software-update tools). Interlocutor cannot tell and does not check.
+- A file transfer keeps your transmitter on for as long as the transfer takes.
+
+### Send File (web interface)
+
+1. On the **Chat** tab, press **Send File** (next to **Send Message**) and choose a file. You can also drag a file onto the chat area.
+2. A panel appears saying what will be sent and about how long it will keep your transmitter on. **Nothing is transmitted yet.** Press **Send this file** to go ahead, or **Cancel** (or the Escape key).
+3. The transfer appears in the message history with a progress bar and a **Cancel sending** button.
+
+On the receiving stations the file appears in the message history as it arrives. When it finishes, the entry says one of:
+
+| It says | Meaning |
+|---------|---------|
+| **Verified** | Every piece arrived and the whole file matches the one that was sent. The file has already been saved, in `received_files/<sending station>/` on the computer running Interlocutor, and the entry says exactly where. |
+| **Incomplete** | Some pieces were lost on the air. The entry says how many. Nothing is saved yet. |
+| **Failed** | All the pieces arrived but the file did not match. This should be very rare. Nothing is saved. |
+| **Cancelled** | The sender stopped the transfer. |
+
+**Where received files go.** Interlocutor saves every verified file by itself, in the `received_files` folder inside the directory it was started from, with one folder per sending station. You do not have to do anything to keep a file. The **Download a copy to this device** link in the entry is for when your browser is on a different device from Interlocutor (a phone or laptop talking to a Raspberry Pi at the radio, say): it puts a second copy in that device's downloads folder. When the browser and Interlocutor are on the same computer you do not need it.
+
+**If a file arrives Incomplete:** ask the sender to send it again. The receiver keeps the good pieces for 30 minutes, so the second attempt only has to fill in the holes, and a file can be completed over several attempts on a poor link.
+
+**"Sent" does not mean "received".** The sending station's entry says that all the pieces went out. There is no automatic acknowledgement in this version. Ask the other operator, by voice or chat, whether it arrived.
+
+**Voice still comes first.** If you press Push to Talk during a transfer, the file pauses and carries on when you release. Chat messages also go ahead of file data.
+
+**Changing the station identifier during a transfer.** If the station identifier is changed on the Configuration tab while a file is being sent (a new operator taking over, for example), that file finishes under the identifier it started with. Files that start afterwards, including any already waiting in line, go out under the new identifier.
+
+**Using it with a keyboard or screen reader.** Send File, the confirmation panel, Cancel sending, and Download a copy are ordinary buttons and links, reachable with Tab and operated with Enter or Space. When you choose a file, focus moves to the confirmation panel; Escape cancels and returns focus to Send File. Progress is announced at the start, at each quarter, and at the end, not continuously. Every state is given in words as well as by appearance.
+
+**Limits and settings** (in the `data:` section of the configuration file):
+
+```yaml
+data:
+  file_transfer:
+    receive_dir: "received_files" # Where verified received files are saved
+    max_file_bytes: 1048576       # Largest file to send or accept
+    frames_per_chunk: 2           # 40 ms frames per file piece
+```
+
+Files larger than `max_file_bytes` are refused when sending and ignored when receiving. `--receive-dir DIR` on the command line overrides `receive_dir`.
+
+Received files come from other stations. They are never opened or run by Interlocutor, and the download link always saves rather than displays them. Treat them with the same care as any file from someone else.
+
+### Network interface (Linux only)
+
+With the network interface on, the radio link appears to Linux as a network interface called `opv0`. Any program that speaks IP can then use the link: `ping`, `nc`, your own programs, TCP or UDP. TCP brings its own acknowledgement and retransmission, so programs using TCP get reliable delivery even though the radio link can lose frames.
+
+Turn it on with `--tun`, or `data: tun: enabled: true` in the configuration file:
+
+```bash
+sudo -E "$(which python3)" interlocutor.py YOURCALL --web-interface --tun --target-type modem \
+    -i 127.0.0.1 -p 57372 --listen-port 57373
+```
+
+(`"$(which python3)"` makes `sudo` use the Python from your virtual environment. See "Running without root" below for a way to avoid `sudo` altogether.)
+
+Interlocutor prints the address it gave the interface, for example `10.87.201.14`. The first time you turn the interface on, Interlocutor chooses an address at random and saves it in `tun_address.yaml`, in the directory you start Interlocutor from. Every later start uses the same address. (If you copy the Interlocutor directory to another computer, delete `tun_address.yaml` on the copy, or both computers will use the same address.) To choose your own, use `--tun-address 10.1.2.3/8` or `data: tun: address:` in the configuration file.
+
+The address belongs to the computer, not to the operator. Changing the station identifier, even while Interlocutor is running, does not change the address, so network connections carry on when a new operator takes over. It also means you cannot work out a station's address from its call sign: ask the other operator, by voice or chat, what their address is. **This addressing is a placeholder**; Opulent Voice does not yet have an agreed IP address plan.
+
+Then, from another station that also has it on:
+
+```bash
+ping -i 2 10.87.201.14
+```
+
+**Running without root.** Creating a network interface needs administrator rights, but only once. Create the interface as an administrator, owned by your user, and Interlocutor can then use it as an ordinary user with `configure: false`:
+
+```bash
+sudo ip tuntap add dev opv0 mode tun user $USER
+sudo ip addr add 10.1.2.3/8 dev opv0
+sudo ip link set dev opv0 mtu 576 txqueuelen 20 multicast off up
+```
+
+Use the address Interlocutor chose (it is in `tun_address.yaml`, and is printed if Interlocutor cannot configure the interface itself) or one of your own, and give Interlocutor the same one.
+
+**What to expect on a link this slow:**
+
+- The interface uses a small maximum packet size (MTU 576 bytes). Leave it small. A small MTU also stops Linux using IPv6 on this interface, which avoids a lot of automatic background traffic.
+- Interlocutor holds at most about five seconds' worth of packets (`max_backlog_bytes`). When that is full, new packets are dropped. This is deliberate: it is how TCP learns to slow down.
+- Multicast and broadcast packets are not transmitted, and neither are UDP packets addressed to Interlocutor's own ports (57373 to 57376).
+- Nothing is sent while you are transmitting voice.
+- All stations on a simplex frequency share the channel and there is no automatic channel access. Two stations sending at once will interfere. TCP's acknowledgements are transmissions too.
+- The network interface is available in web interface mode and normal command-line mode, not in `--chat-only` mode.
 
 ---
 
@@ -758,6 +1001,32 @@ Attempt 10: 30.0 seconds (max reached)
 - Verify station ID encoding
 - Monitor frame statistics
 
+### Web Interface Issues
+
+**Problem: The browser shows a different web page, not Interlocutor**
+- Port 8000 is a popular choice for web development, and another program may be using it, or your browser may have saved an offline copy of another web app for `localhost:8000`. (Web apps that work offline do this; the tell-tale sign is requests for `/service-worker.js` ending in `404 Not Found` in Interlocutor's terminal output.)
+- Start Interlocutor on another port and open that address instead: `python3 interlocutor.py YOURCALL --web-interface --web-port 8010`, then `http://localhost:8010`.
+- To see what is using port 8000: `ss -ltnp | grep ':8000'`.
+
+**Problem: "You need to run this code in a virtual environment"**
+- Make and activate a Python virtual environment: `python3 -m venv orbital` then `source orbital/bin/activate`. A conda environment on its own is not accepted.
+
+### Data Issues
+
+**Problem: Send File button stays greyed out**
+- The page is not connected to Interlocutor. Check the connection indicator at the top of the page.
+
+**Problem: Files always arrive Incomplete**
+- The link is losing frames. Check signal levels and frequency, then have the sender send the file again; only the missing pieces are needed.
+- Start Interlocutor with `-v` on both ends and compare frames sent with frames received.
+
+**Problem: "Could not open network interface opv0"**
+- Run with `sudo`, or create the interface once as shown under "Running without root".
+- The network interface is Linux only. Send File works on every platform.
+
+**Problem: ping works but everything else is very slow**
+- That is the speed of the link: about 3,000 bytes per second at best. Use Send File for files; it has less overhead than TCP.
+
 ### Configuration Issues
 
 **Problem: Settings not saving**
@@ -779,6 +1048,15 @@ Attempt 10: 30.0 seconds (max reached)
 ### Support Channels
 - GitHub Issues for bug reports
 - ORI community forums (ORI Slack) for general discussion
+
+### Running the tests
+
+```bash
+pip install pytest
+python3 -m pytest test_commands.py test_data_channel.py -v
+```
+
+The tests need no radio, modem or audio device.
 
 ### Contributing
 - Code contributions welcome via GitHub pull requests

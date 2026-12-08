@@ -14,6 +14,7 @@
 	<link rel="stylesheet" href="/static/css/main.css">
 	<link rel="stylesheet" href="/static/css/audio.css">
 	<link rel="stylesheet" href="/static/css/responsive.css">
+	<link rel="stylesheet" href="/static/css/data.css">
 	
 	<!-- Accessibility and SEO -->
 	<meta name="description" content="Amateur Radio Digital Voice and Chat Interface">
@@ -171,7 +172,30 @@
 						disabled>
 						Send Message
 					</button>
-				</form>				
+					<button type="button"
+						id="send-file-button"
+						class="file-button"
+						aria-describedby="send-file-help"
+						disabled>
+						Send File
+					</button>
+					<div id="send-file-help" class="sr-only">Choose a file to send to the other stations as data. You will be asked to confirm before anything is transmitted.</div>
+					<!-- The browser's own file chooser. Opened by the Send File button. -->
+					<input type="file" id="file-input" hidden aria-hidden="true" tabindex="-1">
+				</form>
+
+				<!-- Shown after a file is chosen. Nothing is transmitted until Send this file is pressed. -->
+				<div id="file-confirm" class="file-confirm" role="group" aria-labelledby="file-confirm-title" hidden>
+					<div id="file-confirm-title" class="file-confirm-title">Send this file?</div>
+					<div id="file-confirm-description"></div>
+					<div id="file-confirm-problem" class="file-confirm-problem" hidden></div>
+					<div class="file-confirm-actions">
+						<button type="button" id="file-confirm-send" class="file-action-button">Send this file</button>
+						<button type="button" id="file-confirm-cancel" class="file-action-button secondary">Cancel</button>
+					</div>
+				</div>
+
+				<div id="data-network-status" class="data-network-status" hidden></div>
 			</div>
 		</div>
 
@@ -640,6 +664,7 @@
 	<script src="/static/js/app.js"></script>
 	<script src="/static/js/audio.js"></script>
 	<script src="/static/js/config.js"></script>
+	<script src="/static/js/data.js"></script>
 	<script src="/static/js/accessibility_announcements.js"></script>
 
 </body>

@@ -122,6 +122,36 @@ def decode_callsign(encoded: int) -> str:
 	return decoded[::-1]  # Reverse to get the correct order
 
 
+def ipv4_packet_is_valid(packet: bytes) -> bool:
+	"""
+	Is this a well-formed IPv4 packet? Checks version, header length,
+	total length, and the header checksum.
+
+	Opulent Voice frames carry no checksum of their own, so this is the
+	test the receiver uses to tell a real packet from the debris left by
+	a lost frame or by a packet that the sender abandoned part way
+	through (see SimpleFrameReassembler).
+	"""
+	if len(packet) < 20:
+		return False
+	if (packet[0] >> 4) != 4:
+		return False
+	header_length = (packet[0] & 0x0F) * 4
+	if header_length < 20 or header_length > len(packet):
+		return False
+	total_length = (packet[2] << 8) | packet[3]
+	if total_length != len(packet):
+		return False
+	# One's complement sum over the header, checksum field included,
+	# must come out to 0xFFFF.
+	checksum = 0
+	for i in range(0, header_length, 2):
+		checksum += (packet[i] << 8) | packet[i + 1]
+	while checksum >> 16:
+		checksum = (checksum & 0xFFFF) + (checksum >> 16)
+	return checksum == 0xFFFF
+
+
 class MessageType(Enum):
 	"""Message types with priority ordering"""
 	VOICE = (1, "VOICE")
@@ -477,7 +507,11 @@ class SimpleFrameSplitter:
 		elif frame_type == "control":
 			self.stats['control_frames_created'] += len(frames)
         
-		print(f"📦 {frame_type}: {len(cobs_encoded_data)}B COBS → {len(frames)} frames")
+		if frame_type == "data":
+			# Data packets are routinely multi-frame; don't flood the console.
+			DebugConfig.debug_print(f"📦 {frame_type}: {len(cobs_encoded_data)}B COBS → {len(frames)} frames")
+		else:
+			print(f"📦 {frame_type}: {len(cobs_encoded_data)}B COBS → {len(frames)} frames")
 		return frames
 
 	def get_stats(self):
@@ -507,8 +541,18 @@ class SimpleFrameReassembler:
 	No fragmentation headers to worry about
 	"""
 	
+	# A COBS packet can never legitimately be longer than this
+	# (65535-byte IP packet plus COBS overhead). Anything bigger is debris.
+	MAX_BUFFER_BYTES = 66000
+
 	def __init__(self):
 		self.buffer = bytearray()
+		# Offsets into self.buffer where each buffered frame payload began.
+		self.frame_starts = []
+		# Set by add_frame_payload(): alternative readings of the first
+		# packet it returned, each starting at a later frame boundary.
+		# See add_frame_payload() for why these exist.
+		self.resync_candidates = []
 		self.stats = {
 			'frames_received': 0,
 			'messages_completed': 0,
@@ -526,15 +570,44 @@ class SimpleFrameReassembler:
 
 
 	def add_frame_payload(self, frame_payload: bytes) -> list[bytes]:
+		"""
+		Add one 122-byte frame payload. Returns the COBS packets (without
+		their delimiters) that this payload completed, if any.
+
+		Resynchronization: senders begin every packet at the start of a
+		frame. If a frame was lost on the air, or the sender abandoned a
+		long data packet because voice needed the channel, self.buffer is
+		holding the front of a packet that will never be finished. The
+		next packet then gets glued onto that debris and the first packet
+		returned here is garbage. So we also offer the caller
+		self.resync_candidates: the same bytes, but starting at each later
+		frame boundary. The caller tries the first returned packet, and if
+		it is not a valid IP packet, tries the candidates in order.
+		"""
 		self.stats['frames_received'] += 1
+		self.resync_candidates = []
 		delimiter_pos = frame_payload.find(0, 0)
 		if delimiter_pos == -1:
 			# no delimiter anywhere, just append the whole frame_payload
+			if len(self.buffer) + len(frame_payload) > self.MAX_BUFFER_BYTES:
+				# Debris, not a packet. Start over from this frame.
+				self.buffer.clear()
+				self.frame_starts = []
+			self.frame_starts.append(len(self.buffer))
 			self.buffer.extend(frame_payload)   # this is cheap for a bytearray
 			return []   # no reassembled_frames were completed by this frame_payload.
     
 		# We've completed a packet, using up any existing contents of self.buffer.
-		reassembled_frames = [bytes(self.buffer + frame_payload[0:delimiter_pos])]
+		head = bytes(frame_payload[0:delimiter_pos])
+		if self.buffer:
+			# Alternative readings, in case the front of self.buffer is debris.
+			self.resync_candidates = [
+				bytes(self.buffer[start:]) + head for start in self.frame_starts[1:]
+			]
+			if head:
+				self.resync_candidates.append(head)
+		reassembled_frames = [bytes(self.buffer) + head]
+		self.frame_starts = []
     
 		# Now we are dealing with only the remains of frame_payload
 		start_pos = delimiter_pos + 1   # index into frame_payload
@@ -544,6 +617,7 @@ class SimpleFrameReassembler:
 				# We don't have another ending delimiter, so we're done for now.
 				# Save the remains of the frame, if any, in self.buffer
 				self.buffer[:] = frame_payload[start_pos:]
+				self.frame_starts = [0]
 				break  # ← BREAK instead of return
 			if delimiter_pos == start_pos:
 				# we have an extra delimiter of padding here, not a packet
@@ -1596,6 +1670,14 @@ class OpulentVoiceProtocolWithIP:
 	PROTOCOL_PORT_VOICE = 57373
 	PROTOCOL_PORT_TEXT = 57374
 	PROTOCOL_PORT_CONTROL = 57375
+	PROTOCOL_PORT_DATA = 57376     # Interlocutor file transfer (priority 4)
+
+	# UDP ports that Interlocutor handles itself. Anything else that
+	# arrives over the air belongs to the data channel.
+	RESERVED_UDP_PORTS = (
+		PROTOCOL_PORT_VOICE, PROTOCOL_PORT_TEXT,
+		PROTOCOL_PORT_CONTROL, PROTOCOL_PORT_DATA,
+	)
 
 	def __init__(self, station_identifier, dest_ip="192.168.1.100"):
 		"""Initialize protocol with IP support - Simple frame splitting approach"""
@@ -1779,6 +1861,50 @@ class OpulentVoiceProtocolWithIP:
 		return ov_frames
 
 
+
+	def create_data_frames(self, ip_packet, station_id_bytes=None):
+		"""
+		Data channel (priority 4): wrap one complete IP packet in COBS
+		and split it across as many 134-byte Opulent Voice frames as it
+		needs. The IP packet is carried unchanged. It may come from the
+		TUN interface or be built by create_udp_ip_packet().
+
+		station_id_bytes: normally None, meaning "this station's current
+		identifier". A file transfer that was already under way when the
+		operator changed the station identifier passes the identifier it
+		started with, so the whole file goes out under one identifier.
+		"""
+		cobs_frame = self.cobs_manager.encode_frame(bytes(ip_packet))
+		frame_payloads = self.frame_splitter.split_cobs_frame(cobs_frame, frame_type="data")
+
+		ov_header = struct.pack(
+			'>6s 3s 3s',
+			station_id_bytes or self.station_id_bytes,
+			self.TOKEN,
+			self.RESERVED
+		)
+		return [ov_header + payload for payload in frame_payloads]
+
+	def create_udp_ip_packet(self, payload, dest_port):
+		"""
+		Build an IP/UDP packet around payload, addressed like our text
+		and control packets. Used by Interlocutor's own data applications
+		(file transfer). Returns the IP packet, not yet framed.
+		"""
+		if not hasattr(self, '_data_udp_headers'):
+			self._data_udp_headers = {}
+			self._data_ip_header = IPHeader(source_ip=self.source_ip, dest_ip=self.dest_ip)
+		if dest_port not in self._data_udp_headers:
+			self._data_udp_headers[dest_port] = UDPHeader(dest_port=dest_port)
+
+		udp_header = self._data_udp_headers[dest_port].create_header(
+			payload,
+			calculate_checksum=True,
+			source_ip=self.source_ip,
+			dest_ip=self.dest_ip
+		)
+		udp_frame = udp_header + payload
+		return self._data_ip_header.create_header(udp_frame) + udp_frame
 
 	def parse_audio_frame(self, frame_data):
 		"""

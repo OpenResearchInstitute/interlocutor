@@ -12,3 +12,5 @@ wheels/
 # Opulent Voice local config files
 audio_config.yaml
 settings.json
+received_files/
+tun_address.yaml

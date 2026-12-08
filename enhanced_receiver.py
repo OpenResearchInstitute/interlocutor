@@ -18,9 +18,11 @@ from datetime import datetime
 from radio_protocol import (
     SimpleFrameReassembler,
     COBSFrameBoundaryManager, 
+    COBSEncoder,
     OpulentVoiceProtocolWithIP,
     StationIdentifier,
-    DebugConfig
+    DebugConfig,
+    ipv4_packet_is_valid
 )
 
 
@@ -190,8 +192,29 @@ class EnhancedMessageReceiver:
         self._audio_stopped = False
 
         # Audio and message processing
-        self.reassembler = SimpleFrameReassembler()
+        # One reassembler per transmitting station: a packet can span
+        # several frames, and frames from different stations must not be
+        # glued together.
+        self.reassemblers = {}
+        self.reassembler = SimpleFrameReassembler()   # kept for older callers
         self.cobs_manager = COBSFrameBoundaryManager()
+
+        # Received frames are processed by one worker thread, strictly in
+        # arrival order. (A thread per frame can finish out of order, which
+        # scrambles any packet that spans more than one frame.)
+        self.frame_queue = Queue()
+        self.worker_thread = None
+
+        # Data channel (priority 4). Set by the radio system; None means
+        # packets for other ports are counted and dropped.
+        self.data_channel = None
+
+        # Which station identifiers are our own, right now? Asked for
+        # every frame rather than remembered, because the operator can
+        # change the station identifier while we are running. Set by the
+        # radio system. (block_list is for identifiers to ignore that
+        # never change.)
+        self.own_station_ids = lambda: ()
         self.protocol = OpulentVoiceProtocolWithIP(StationIdentifier("TEMP"))
 
         # Web interface bridge
@@ -213,7 +236,9 @@ class EnhancedMessageReceiver:
             'audio_packets': 0,
             'text_packets': 0,
             'control_packets': 0,
+            'data_packets': 0,
             'decode_errors': 0,
+            'resyncs': 0,
             'web_notifications': 0
         }
 
@@ -229,6 +254,8 @@ class EnhancedMessageReceiver:
             self.socket.settimeout(1.0)
             
             self.running = True
+            self.worker_thread = threading.Thread(target=self._frame_worker, daemon=True)
+            self.worker_thread.start()
             self.receive_thread = threading.Thread(target=self._receive_loop, daemon=True)
             self.receive_thread.start()
             
@@ -258,18 +285,56 @@ class EnhancedMessageReceiver:
                 data, addr = self.socket.recvfrom(4096)
                 self.stats['total_packets'] += 1
                 
-                # Process in separate thread to avoid blocking
-                threading.Thread(
-                    target=self._process_received_data_async,
-                    args=(data, addr),
-                    daemon=True
-                ).start()
+                # Hand off to the worker so the socket is never kept waiting,
+                # while still processing frames in the order they arrived.
+                self.frame_queue.put((data, addr))
                 
             except socket.timeout:
                 continue
             except Exception as e:
                 if self.running:
                     print(f"Receive error: {e}")
+
+    def _frame_worker(self):
+        """Process received frames one at a time, in arrival order."""
+        while self.running:
+            try:
+                data, addr = self.frame_queue.get(timeout=1.0)
+            except Empty:
+                continue
+            self._process_received_data_async(data, addr)
+
+    def _decode_ip_packet(self, cobs_packet):
+        """COBS-decode one packet. Returns the IP packet, or None if it does not decode."""
+        try:
+            return COBSEncoder.decode(bytes(cobs_packet) + b'\x00')
+        except Exception:
+            return None
+
+    def _recover_ip_packet(self, cobs_packet, resync_candidates):
+        """
+        Turn a reassembled COBS packet into an IP packet.
+
+        Normally the packet decodes to a valid IP packet and that is that.
+        If it does not, the front of it is probably left over from a frame
+        that was lost, or from a data packet the sender abandoned to make
+        way for voice. The reassembler offers the same bytes starting at
+        each later frame boundary; the first of those that is a valid IP
+        packet is the real one.
+        """
+        ip_packet = self._decode_ip_packet(cobs_packet)
+        if ip_packet is not None and ipv4_packet_is_valid(ip_packet):
+            return ip_packet
+
+        for candidate in resync_candidates:
+            recovered = self._decode_ip_packet(candidate)
+            if recovered is not None and ipv4_packet_is_valid(recovered):
+                self.stats['resyncs'] += 1
+                return recovered
+
+        # Nothing validates. Hand back whatever decoded, as before, and
+        # let the handlers decide (None if it did not even decode).
+        return ip_packet
 
 
 
@@ -291,7 +356,7 @@ class EnhancedMessageReceiver:
             if token != OpulentVoiceProtocolWithIP.TOKEN:
                 return
             
-            if station_bytes in self.block_list:
+            if station_bytes in self.block_list or station_bytes in self.own_station_ids():
                 DebugConfig.debug_print(f"🚫 blocked frame from: {station_bytes.hex()}")
                 return
             
@@ -306,16 +371,24 @@ class EnhancedMessageReceiver:
                 # !!! ptw - need to actually process the postamble for timeline shutdown
                 return
             
-            # Step 2: Try to reassemble COBS frames
-            cobs_frames = self.reassembler.add_frame_payload(fragment_payload)
+            # Step 2: Try to reassemble COBS frames (per transmitting station)
+            reassembler = self.reassemblers.get(station_bytes)
+            if reassembler is None:
+                reassembler = SimpleFrameReassembler()
+                self.reassemblers[station_bytes] = reassembler
+            cobs_frames = reassembler.add_frame_payload(fragment_payload)
 
             # Step 3: Process each complete COBS frame
             for i, frame in enumerate(cobs_frames):
 
                 try:
-                    # CRITICAL: Pass the frame WITHOUT adding terminator here
-                    # The decode_frame method will handle terminator addition
-                    ip_frame, _ = self.cobs_manager.decode_frame(frame)
+                    # Only the first packet can have debris in front of it.
+                    candidates = reassembler.resync_candidates if i == 0 else []
+                    ip_frame = self._recover_ip_packet(frame, candidates)
+                    if ip_frame is None:
+                        self.stats['decode_errors'] += 1
+                        DebugConfig.debug_print(f"❌ COBS decode failed: {len(frame)}B packet")
+                        continue
                     self._process_complete_ip_frame_async_debug(ip_frame, station_bytes, addr)
 
                 except Exception as e:
@@ -390,6 +463,12 @@ class EnhancedMessageReceiver:
 
             # Quick IP header parse to get UDP payload
             ip_header_length = (ip_frame[0] & 0x0F) * 4
+
+            # Anything that is not UDP (TCP, ICMP ping, ...) is data channel
+            # traffic for the network interface.
+            if ip_frame[9] != 17:
+                self._handle_data_packet(ip_frame, from_station_str)
+                return
         
             if len(ip_frame) < ip_header_length + 8:  # Need at least UDP header
                 print(f"🌐 Not enough data for UDP header")
@@ -425,7 +504,8 @@ class EnhancedMessageReceiver:
             elif dst_port == 57375:  # Control
                 self._handle_control_packet(udp_payload, from_station_str, current_time)
             else:
-                print(f"🌐 Unknown port {dst_port}")
+                # Port 57376 (file transfer) and every other port: data channel
+                self._handle_data_packet(ip_frame, from_station_str)
 
         except Exception as e:
             print(f"🌐 ASYNC IP DEBUG ERROR: {e}")
@@ -463,6 +543,12 @@ class EnhancedMessageReceiver:
             debugging
         """
         self.stats['audio_packets'] += 1
+
+        # This station is talking, so its data traffic is on hold. Let the
+        # data channel know, so a file it is part way through sending us
+        # is not written off as stalled.
+        if self.data_channel is not None:
+            self.data_channel.sender_is_busy(from_station)
 
         try:
             # Extract RTP header and Opus payload
@@ -518,6 +604,14 @@ class EnhancedMessageReceiver:
 
 
 
+
+    def _handle_data_packet(self, ip_packet, from_station):
+        """Hand a received data channel packet (priority 4) to the DataChannel"""
+        self.stats['data_packets'] += 1
+        if self.data_channel is not None:
+            self.data_channel.deliver(ip_packet, from_station)
+        else:
+            DebugConfig.debug_print(f"📦 [{from_station}] data packet ({len(ip_packet)}B) dropped: no data channel")
 
     def _handle_text_packet(self, udp_payload, from_station, timestamp):
         """Handle received text packet"""

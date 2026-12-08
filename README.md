@@ -5,6 +5,51 @@
 
 Please see our Operator's Manual at https://github.com/OpenResearchInstitute/interlocutor/blob/main/interlocutor_manual.md
 
+Using the C++ modem on a PlutoSDR? The short version, once both are installed:
+
+```bash
+# Terminal 1, in opv-cxx-demod
+./scripts/opv-pluto.sh -f 435000000
+
+# Terminal 2, in interlocutor
+python3 interlocutor.py YOURCALL --web-interface --target-type modem -i 127.0.0.1 -p 57372 --listen-port 57373
+```
+
+Then open http://localhost:8000
+
+---
+
+### 7 December 2026 Documentation
+
+#### Data frames: the fourth and final priority class joins the party
+
+Opulent Voice has always had four kinds of traffic: voice, control, text, and data. Until now Interlocutor only did three of them. `MessageType.DATA` sat in the enum like an empty chair at the table. This update fills it.
+
+**What's new**
+
+- `data_channel.py`: the data channel. One queue for priority 4 traffic, with a bounded backlog, real-time pacing, and pre-emption. If voice, a control message, or chat needs the channel while a long data packet is part way through, the packet is abandoned and sent again in full afterwards.
+- `file_transfer.py`: Send File. Files are cut into pieces that each exactly fill two 40 ms frames. Every piece has a CRC-32 and the whole file a SHA-256 hash, because Opulent Voice frames have no checksum of their own. Receivers report exactly what is missing, and a second attempt fills only the holes.
+- `tun_interface.py`: an `opv0` network interface (Linux, off by default, `--tun`) so that any IP traffic, TCP included, can use the link.
+- Web interface: a **Send File** button, a confirmation panel that says how long the transmitter will be on, and transfer entries in the message history with progress, Cancel and Download. Keyboard and screen reader operable throughout.
+- `test_data_channel.py`: 35 tests, no hardware needed.
+
+**Four receiver fixes that data traffic made necessary**
+
+1. *Frames were processed out of order.* The receiver started a new thread for every frame. Threads can finish in any order, and the modem often delivers several frames in a burst. For single-frame traffic that hardly matters. For a packet spanning several frames it scrambles the packet. Frames now go through one worker thread, in arrival order.
+2. *One reassembly buffer was shared by all stations.* Frames from two stations arriving interleaved were glued into one garbage packet. There is now one reassembler per station identifier.
+3. *A lost or abandoned frame took the next packet down with it.* The leftover front of the broken packet got glued onto the following one. The reassembler now remembers where each frame began, and the receiver uses the IP header checksum to find the real start of the next packet. Senders always start a packet at the start of a frame, which is what makes this work.
+
+4. *Our own frames were recognized by a list fixed at start-up.* After the station identifier was changed in the Configuration tab, the receiver no longer ignored its own frames, and ignored the previous identifier for good. It now asks, for every frame.
+
+**Design notes and open questions**
+
+- Chat messages longer than one frame have the same pre-emption problem that data had (pressing PTT half way through a long text message). Receivers now recover the voice frame cleanly; the interrupted text message is still lost. The text queue could use the same abandon-and-resend treatment.
+- The IP addresses used by the network interface are a placeholder until there is an address plan: each installation picks a random address in 10.0.0.0/8 the first time, and keeps it. The address belongs to the computer and the station identifier to the operator, so changing the station identifier during a session leaves the address, and any open network connections, alone.
+- If the station identifier is changed while a file is being sent, that file finishes under the identifier it started with. The receiver works out, frame by frame, which identifiers are its own: the current one, plus the previous one only until the last frame sent under it has left (and two seconds more, an estimate of the round trip through a repeater). After that the previous identifier is heard normally, so an operator who hands over a station and then transmits from another one is not ignored.
+- File transfer has no acknowledgement. "Sent" means sent. An automatic request for missing pieces is the natural next step once there is agreement on how it should behave through a repeater.
+- The frame-boundary resynchronization rule ("a packet always starts at the start of a frame, and a receiver may rely on that") is not in the protocol specification. Interlocutor already behaved that way when sending. If other implementations pack several packets into one frame, receivers still handle that; they only lose the ability to recover after a lost frame.
+- Section 3.4 of the protocol specification describes sequence numbers for data fragments. The implementation does not use any at the frame level: COBS framing carries packets across frames, and file pieces are numbered inside the file transfer datagrams.
+
 ---
 
 ### Debugging the Interlocutor Command System - February 2026 Documentation

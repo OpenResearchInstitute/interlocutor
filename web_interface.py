@@ -15,7 +15,7 @@ from typing import Dict, Set, Optional, Any
 import threading
 import time
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import HTMLResponse
 from fastapi.responses import FileResponse
@@ -43,6 +43,13 @@ class EnhancedRadioWebInterface:
 		# Chat-specific state
 		self.chat_manager = None
 		self.ptt_state = False
+
+		# File transfer (data channel) state
+		self.file_transfer = getattr(radio_system, 'file_transfer', None)
+		self.received_files = {}   # transfer key -> path of the saved, verified file
+		self.event_loop = None     # the web server's event loop, learned on first connection
+		if self.file_transfer:
+			self.file_transfer.on_update = self.on_file_transfer_update
 		
 
 		# TRANSMISSION-BASED storage for GUI for incoming transmissions
@@ -89,6 +96,9 @@ class EnhancedRadioWebInterface:
 		try:
 			await websocket.accept()
 			self.websocket_clients.add(websocket)
+			# Remember the server's event loop so that other threads (the
+			# audio callback, the receiver) can hand us updates safely.
+			self.event_loop = asyncio.get_running_loop()
 		
 			# Send current status to new client
 			status_data = {
@@ -442,6 +452,76 @@ class EnhancedRadioWebInterface:
 				"message": f"Failed to send message: {str(e)}"
 			})
 
+	# ------------------------------------------------------------------
+	# File transfer (data channel)
+	# ------------------------------------------------------------------
+
+	def on_file_transfer_update(self, status: Dict):
+		"""
+		Called by FileTransferManager whenever a file transfer makes
+		progress or changes state. This runs on the audio callback or
+		receiver thread, so it only records the update and schedules
+		the broadcast on the web server's own event loop.
+		"""
+		key = status["key"]
+		if status.get("saved_as"):
+			self.received_files[key] = status["saved_as"]
+
+		# One history entry per transfer, updated in place, so that a page
+		# reload shows the same thing the live view does.
+		entry = next((m for m in self.message_history
+					  if m.get("type") == "file_transfer" and m.get("message_id") == key), None)
+		if entry is None:
+			entry = {
+				"type": "file_transfer",
+				"message_id": key,
+				"direction": status["direction"],
+				"from": status["station"],
+				"timestamp": datetime.now().isoformat(),
+			}
+			self.message_history.append(entry)
+		entry["content"] = status["summary"]
+		entry["transfer"] = status
+
+		if self.event_loop is not None and self.websocket_clients:
+			asyncio.run_coroutine_threadsafe(
+				self._broadcast_on_server_loop({"type": "file_transfer_update", "data": entry}),
+				self.event_loop
+			)
+
+	def get_data_channel_info(self) -> Dict:
+		"""What the page needs to know to offer file transfer."""
+		if not self.file_transfer:
+			return {"available": False}
+		manager = self.file_transfer
+		info = {
+			"available": True,
+			"max_file_bytes": manager.max_file_bytes,
+			# File bytes per second of air time when nothing interrupts
+			"bytes_per_second": manager.chunk_size * 25 / manager.frames_per_chunk,
+			"network_interface": None,
+		}
+		tun = getattr(self.radio_system, 'tun_interface', None)
+		if tun:
+			info["network_interface"] = tun.get_stats()
+		data_channel = getattr(self.radio_system, 'data_channel', None)
+		if data_channel:
+			info["stats"] = data_channel.get_stats()
+		receiver = getattr(self.radio_system, 'enhanced_receiver', None)
+		if receiver:
+			info["receive_resyncs"] = receiver.stats.get('resyncs', 0)
+		return info
+
+	async def handle_cancel_file_transfer(self, data: Dict):
+		"""Operator pressed Cancel on a file being sent"""
+		if not self.file_transfer:
+			return
+		try:
+			transfer_id = int(str(data.get("transfer_id", "")), 16)
+		except ValueError:
+			return
+		self.file_transfer.cancel(transfer_id)
+
 	def disconnect_websocket(self, websocket: WebSocket):
 		"""Handle WebSocket disconnection"""
 		self.websocket_clients.discard(websocket)
@@ -641,7 +721,33 @@ class EnhancedRadioWebInterface:
 
 	# Also add debug to the broadcast method (just above)
 	async def broadcast_to_all(self, message: Dict):
-		"""Broadcast message to all connected clients with debugging"""
+		"""
+		Broadcast message to all connected clients.
+
+		This is called from many places: the web server itself, and also
+		the receiver, the audio callback and the chat interface, each on
+		its own thread with its own event loop. A WebSocket may only be
+		written to from the event loop that owns it (the web server's).
+		Written to from anywhere else, messages are lost or run together,
+		the send fails, and the page is then dropped from the client list
+		and stops updating.
+
+		So: if we are not on the web server's event loop, hand the message
+		over to it and return. Messages handed over this way are sent in
+		the order they were handed over.
+		"""
+		if self.event_loop is not None:
+			try:
+				on_server_loop = asyncio.get_running_loop() is self.event_loop
+			except RuntimeError:
+				on_server_loop = False
+			if not on_server_loop:
+				asyncio.run_coroutine_threadsafe(self._broadcast_on_server_loop(message), self.event_loop)
+				return
+		await self._broadcast_on_server_loop(message)
+
+	async def _broadcast_on_server_loop(self, message: Dict):
+		"""Send message to every connected page. Runs on the web server's event loop only."""
 		if not self.websocket_clients:
 			DebugConfig.debug_print(f"🌐 BROADCAST DEBUG: No clients connected")
 			return
@@ -1156,6 +1262,10 @@ class EnhancedRadioWebInterface:
 				await self.handle_get_message_history(websocket)
 			elif command == 'clear_message_history':  # NEW
 				await self.handle_clear_message_history()
+
+			# Data channel commands
+			elif command == 'cancel_file_transfer':
+				await self.handle_cancel_file_transfer(data)
 			
 			else:
 				self.logger.warning(f"Unknown command: {command}")
@@ -2318,6 +2428,7 @@ class EnhancedRadioWebInterface:
 				"encap_mode": self.config.network.encap_mode if self.config else "unknown",
 				"audio_enabled": True  # TODO: Check actual audio status
 			},
+			"data_channel": self.get_data_channel_info(),
 			"stats": self.get_system_stats(),
 			"message_stats": {
 				"total_messages": len(self.message_history),
@@ -2520,6 +2631,49 @@ async def get_index():
 	</body>
 	</html>
 	""".format(Path.cwd()), status_code=200)
+
+@app.post("/api/files/send")
+async def send_file(file: UploadFile = File(...)):
+	"""
+	Queue a file for transmission as data frames. The page uploads the
+	file here; progress then arrives over the WebSocket as
+	file_transfer_update messages.
+	"""
+	if not web_interface or not web_interface.file_transfer:
+		raise HTTPException(status_code=503, detail="File transfer is not available")
+
+	manager = web_interface.file_transfer
+	# Read one byte more than the limit so an oversized file is noticed
+	# without reading all of it.
+	content = await file.read(manager.max_file_bytes + 1)
+	try:
+		status = manager.send_file(file.filename or "unnamed_file", content)
+	except ValueError as e:
+		raise HTTPException(status_code=400, detail=str(e))
+	return status
+
+@app.get("/api/files/received")
+async def download_received_file(key: str):
+	"""
+	Download a file that was received over the air and verified. Only
+	files this session received can be fetched, looked up by transfer
+	key, never by path.
+	"""
+	if not web_interface:
+		raise HTTPException(status_code=503, detail="Radio system not initialized")
+
+	saved_path = web_interface.received_files.get(key)
+	if not saved_path or not Path(saved_path).is_file():
+		raise HTTPException(status_code=404, detail="That file is not available")
+
+	# Always a download, never displayed in the page: the contents came
+	# from another station and must not run as part of this web interface.
+	return FileResponse(
+		saved_path,
+		filename=Path(saved_path).name,
+		media_type="application/octet-stream",
+		headers={"X-Content-Type-Options": "nosniff"}
+	)
 
 @app.get("/api/status")
 async def get_status():

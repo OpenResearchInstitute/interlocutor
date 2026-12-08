@@ -266,6 +266,10 @@ function handleWebSocketMessage(message) {
 			handleCommandResult(message.data);
 			break;
 
+		case 'file_transfer_update':
+			handleFileTransferUpdate(message.data);
+			break;
+
 		case 'reception_stats':
 			updateReceptionStats(message.data);
 			break;

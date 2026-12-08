@@ -145,13 +145,21 @@ from enhanced_receiver import integrate_enhanced_receiver
 
 from interlocutor_commands import dispatcher as command_dispatcher
 
+from data_channel import DataChannel
+from file_transfer import FileTransferManager
+
 # global variable for GUI
 web_interface_instance = None
 
 # check for virtual environment
 if not (hasattr(sys, 'real_prefix') or (hasattr(sys, 'base_prefix') and sys.base_prefix != sys.prefix)):
-	print("You need to run this code in a virtual environment:")
-	print("	 source /LED_test/bin/activate")
+	print("You need to run this code in a Python virtual environment.")
+	print("To make one (once), from the interlocutor directory:")
+	print("	 python3 -m venv orbital")
+	print("To use it (in every new terminal):")
+	print("	 source orbital/bin/activate")
+	print("A conda environment on its own is not accepted. With conda, make the")
+	print("venv on top of it, with conda still active. See interlocutor_manual.md.")
 	sys.exit(1)
 
 try: 
@@ -427,6 +435,10 @@ class AudioDrivenFrameManager:
 		# Frame queues
 		self.control_queue = Queue()
 		self.text_queue = Queue()
+
+		# Data channel (priority 4). Set by whoever owns this frame manager;
+		# None means there is no data traffic to schedule.
+		self.data_channel = None
 		
 		# Voice state (no buffer needed)
 		self.voice_active = False
@@ -454,6 +466,7 @@ class AudioDrivenFrameManager:
 			'voice_frames_sent': 0,
 			'control_frames_sent': 0,
 			'text_frames_sent': 0,
+			'data_frames_sent': 0,
 			'keepalive_frames_sent': 0,
 			'skipped_frames': 0,
 			'last_frame_type': None,
@@ -502,6 +515,7 @@ class AudioDrivenFrameManager:
 		# Priority 1: Control messages (always send immediately)
 		try:
 			ov_frame = self.control_queue.get_nowait()
+			self._preempt_data()
 			success = self.network_transmitter.send_frame(ov_frame)
 			if success:
 				frames_sent_this_cycle += 1
@@ -520,6 +534,7 @@ class AudioDrivenFrameManager:
 		# Priority 2: Text messages (send every 40ms now - no throttling)
 		try:
 			ov_frame = self.text_queue.get_nowait()
+			self._preempt_data()
 			success = self.network_transmitter.send_frame(ov_frame)
 			if success:
 				frames_sent_this_cycle += 1
@@ -547,6 +562,7 @@ class AudioDrivenFrameManager:
 					ov_frames = self.protocol.create_control_frames(keepalive_data)
 	
 					if ov_frames:
+						self._preempt_data()
 						success = self.network_transmitter.send_frame(ov_frames[0])
 						if success:
 							self.stats['keepalive_frames_sent'] += 1
@@ -565,10 +581,36 @@ class AudioDrivenFrameManager:
 				self.last_keepalive_time = current_time  # Update timer but don't send
 				DebugConfig.debug_print(f"📻 {current_time:.3f}: Keepalive SKIPPED (target_type={self.target_type}, send_keepalives={self.send_keepalives})")
 	
+		# Priority 4: Data (file transfer, network interface). Only gets
+		# the slots that nothing above wanted.
+		if self.data_channel is not None:
+			try:
+				ov_frame = self.data_channel.next_frame()
+				if ov_frame is not None:
+					success = self.network_transmitter.send_frame(ov_frame)
+					if success:
+						self.stats['data_frames_sent'] += 1
+						self.stats['total_frames_sent'] += 1
+						self.stats['last_frame_type'] = 'DATA'
+						self.frames_since_nonvoice = 0
+						return True
+			except Exception as e:
+				DebugConfig.debug_print(f"✗ Data frame error: {e}")
+
 		# Nothing sent this cycle
 		self.stats['skipped_frames'] += 1
 		self.frames_since_nonvoice += 1
 		return False
+
+	def _preempt_data(self):
+		"""
+		A control, text or keepalive frame is about to go out. If a
+		multi-frame data packet is part way through, it has to be
+		abandoned and sent again later: frames of one packet must be
+		consecutive on the air.
+		"""
+		if self.data_channel is not None:
+			self.data_channel.preempt()
 
 	# Interface methods (compatible with existing code)
 	def set_voice_active(self, active):
@@ -852,6 +894,33 @@ class GPIOZeroPTTHandler:
 			config  # Pass the config object
 		)
 
+		# Data channel (priority 4): file transfer, and optionally the
+		# opv0 network interface. Scheduled by the frame manager above.
+		self.data_channel = DataChannel(self.protocol, max_backlog_bytes=config.data.max_backlog_bytes)
+		self.audio_frame_manager.data_channel = self.data_channel
+		self.file_transfer = FileTransferManager(
+			self.data_channel,
+			self.protocol,
+			receive_dir=config.data.receive_dir,
+			max_file_bytes=config.data.max_file_bytes,
+			frames_per_chunk=config.data.frames_per_chunk
+		)
+		self.tun_interface = None
+		if config.data.tun_enabled:
+			try:
+				from tun_interface import TunInterface   # Linux only
+				self.tun_interface = TunInterface(
+					self.data_channel,
+					name=config.data.tun_name,
+					address=config.data.tun_address,
+					mtu=config.data.tun_mtu,
+					configure=config.data.tun_configure
+				)
+				if not self.tun_interface.start():
+					self.tun_interface = None
+			except ImportError as e:
+				print(f"✗ The network interface is not available on this system: {e}")
+
 		# Audio-driven chat manager (evolved from the heroically retired ChatManager)
 		self.chat_manager = ChatManagerAudioDriven(self.station_id, self.audio_frame_manager)
 
@@ -985,8 +1054,12 @@ class GPIOZeroPTTHandler:
 			self.enhanced_receiver = EnhancedMessageReceiver(
 				listen_port=self.config.network.listen_port,
 				chat_interface=self.chat_interface,
-				block_list=[self.station_id.to_bytes()],  # Block own frames only for now
+				block_list=[],
 			)
+			self.enhanced_receiver.data_channel = self.data_channel
+			# Ignore our own frames. Asked per frame, not fixed at start-up,
+			# so it stays right when the station identifier is changed.
+			self.enhanced_receiver.own_station_ids = self.file_transfer.station_ids_in_use
 
 			# Setup audio output with the independently selected OUTPUT device
 			if hasattr(self, 'selected_output_device') and hasattr(self, 'audio_params'):
@@ -1034,8 +1107,12 @@ class GPIOZeroPTTHandler:
 			self.enhanced_receiver = EnhancedMessageReceiver(
 				listen_port=self.config.network.listen_port,
 				chat_interface=self.chat_interface,
-				block_list=[self.station_id.to_bytes()],  # Block own frames only for now
+				block_list=[],
 			)
+			self.enhanced_receiver.data_channel = self.data_channel
+			# Ignore our own frames. Asked per frame, not fixed at start-up,
+			# so it stays right when the station identifier is changed.
+			self.enhanced_receiver.own_station_ids = self.file_transfer.station_ids_in_use
 		
 			# Setup audio output if we have device info (same as web interface mode)
 			if hasattr(self, 'selected_output_device') and hasattr(self, 'audio_params'):
@@ -1283,6 +1360,10 @@ class GPIOZeroPTTHandler:
 	def ptt_pressed(self):
 		"""PTT button pressed - send control message IMMEDIATELY before voice"""
 
+		# Voice always wins: stop data traffic before anything else goes out.
+		# A data packet that was part way through is re-sent after the over.
+		self.data_channel.suspend()
+
 		# Send PTT_START control message IMMEDIATELY
 		# Create and send the control frame directly, bypassing the queue
 		try:
@@ -1405,6 +1486,9 @@ class GPIOZeroPTTHandler:
 					DebugConfig.debug_print(f"✗ Failed to send immediate PTT_STOP")
 		except Exception as e:
 			DebugConfig.debug_print(f"✗ Error sending immediate PTT_STOP: {e}")
+
+		# The over is finished; data traffic may use the channel again.
+		self.data_channel.resume()
 
 
 		# Show stats and LED off (existing code)
@@ -1665,6 +1749,10 @@ class GPIOZeroPTTHandler:
 		if hasattr(self, 'enhanced_receiver') and self.enhanced_receiver:
 			self.enhanced_receiver.stop_audio_output()
 			self.enhanced_receiver.stop()
+
+		self.file_transfer.stop()
+		if self.tun_interface:
+			self.tun_interface.stop()
 
 		self.transmitter.close()
 		self.led.off()
@@ -1998,7 +2086,7 @@ if __name__ == "__main__":
 			# Start radio system
 			radio.start()
 
-			print("🚀 Web interface starting on http://localhost:8000")
+			print(f"🚀 Web interface starting on http://localhost:{getattr(config.ui, 'web_interface_port', 8000)}")
 			print("🌐 Press Ctrl+C to stop the web interface")
 			
 			try:
