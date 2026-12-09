@@ -1014,6 +1014,14 @@ Attempt 10: 30.0 seconds (max reached)
 **Problem: "You need to run this code in a virtual environment"**
 - Make and activate a Python virtual environment: `python3 -m venv orbital` then `source orbital/bin/activate`. A conda environment on its own is not accepted.
 
+### Raspberry Pi Issues
+
+**Problem: on a Raspberry Pi 5, Interlocutor stops at start-up with `Falling back from lgpio: 'can not open gpiochip'` and `Cannot determine SOC peripheral base address`**
+- This appeared after a Raspberry Pi operating system update. The update changed the device number of the chip that drives the 40-pin header, and the `gpiozero` library looked for the old number.
+- Interlocutor now finds the header pins by their label, whatever number they have, so this should no longer happen. At start-up it prints, for example, `Raspberry Pi 5: using the header pins on /dev/gpiochip15`.
+- If you still see the error, check that your user is in the `gpio` group (`groups`), and that the `lgpio` Python package is installed in your environment (`pip show lgpio`).
+- Other programs on the same Raspberry Pi that use `gpiozero` may still fail. That is outside Interlocutor.
+
 ### Data Issues
 
 **Problem: Send File button stays greyed out**

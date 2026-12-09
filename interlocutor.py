@@ -147,6 +147,7 @@ from interlocutor_commands import dispatcher as command_dispatcher
 
 from data_channel import DataChannel
 from file_transfer import FileTransferManager
+from gpio_setup import use_raspberry_pi_5_header_pins
 
 # global variable for GUI
 web_interface_instance = None
@@ -844,6 +845,11 @@ class GPIOZeroPTTHandler:
 
 		# Store station identifier  
 		self.station_id = station_identifier
+
+		# On a Raspberry Pi 5, find the header pins by their label. The
+		# device number they are given changes with operating system
+		# updates, and gpiozero looks for a fixed number. See gpio_setup.py.
+		use_raspberry_pi_5_header_pins()
 
 		# GPIO setup with gpiozero using config values
 		self.ptt_button = Button(
