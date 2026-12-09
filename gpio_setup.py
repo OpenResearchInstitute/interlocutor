@@ -9,8 +9,9 @@ given to the RP1 has changed more than once with operating system
 updates (4, then 0, then 15 on at least one kernel).
 
 The gpiozero library (version 2.0.1) looks for the RP1 at a fixed
-number. When the number moves, gpiozero cannot open the header pins and
-Interlocutor stops at start-up with:
+number, 4, even when it is told to use another. When the number moves,
+gpiozero cannot open the header pins and Interlocutor stops at start-up
+with:
 
     PinFactoryFallback: Falling back from lgpio: 'can not open gpiochip'
     RuntimeError: Cannot determine SOC peripheral base address
@@ -64,6 +65,32 @@ def find_gpio_chip_by_label(label: str, lgpio_module=None, device_paths=None) ->
     return None
 
 
+def make_pin_factory_for_chip(chip_number: int):
+    """
+    Build a gpiozero pin factory that uses exactly this GPIO chip.
+
+    gpiozero's own LGPIOFactory cannot be trusted to do that. Version
+    2.0.1 accepts a chip number and then ignores it, always choosing
+    chip 4 on a Raspberry Pi 5. So this is LGPIOFactory with one
+    difference: it opens the chip it is told to open.
+    """
+    import lgpio
+    from gpiozero.pins.lgpio import LGPIOFactory, LGPIOPin
+
+    class ChosenChipFactory(LGPIOFactory):
+        def __init__(self, chip):
+            # Run the set-up of LGPIOFactory's parent class, but not
+            # LGPIOFactory's own, because that is where the wrong chip
+            # is chosen. The three lines after it are what
+            # LGPIOFactory's own set-up does, with our chip number.
+            super(LGPIOFactory, self).__init__()
+            self._handle = lgpio.gpiochip_open(chip)
+            self._chip = chip
+            self.pin_class = LGPIOPin
+
+    return ChosenChipFactory(chip_number)
+
+
 def use_raspberry_pi_5_header_pins() -> Optional[int]:
     """
     If this is a Raspberry Pi 5, point gpiozero at the header pins,
@@ -83,8 +110,7 @@ def use_raspberry_pi_5_header_pins() -> Optional[int]:
 
     try:
         from gpiozero import Device
-        from gpiozero.pins.lgpio import LGPIOFactory
-        Device.pin_factory = LGPIOFactory(chip=chip_number)
+        Device.pin_factory = make_pin_factory_for_chip(chip_number)
     except Exception as e:
         print(f"⚠ Found the Raspberry Pi 5 header pins on {GPIO_DEVICE_PREFIX}{chip_number} "
               f"but could not tell gpiozero to use them: {e}")
