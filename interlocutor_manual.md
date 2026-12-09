@@ -764,8 +764,11 @@ There are two different sets of port numbers, and they are easy to confuse.
 - **57373**: Voice
 - **57374**: Text
 - **57375**: Control
-- **57376**: File transfer (data)
-- anything else, and anything that is not UDP: data for the network interface
+- **57376**: Datagram (a provisional name): general data. Interlocutor adds nothing to these packets and does not look inside them. They go in and out through the network interface.
+- **57377**: File transfer (Send File), which adds its own header and checksums inside the packet
+- anything else, and anything that is not UDP: also carried as data, through the network interface
+
+Datagram, file transfer and all other network traffic share the lowest priority.
 
 ### Frame Structure
 
@@ -923,7 +926,7 @@ Use the address Interlocutor chose (it is in `tun_address.yaml`, and is printed 
 
 - The interface uses a small maximum packet size (MTU 576 bytes). Leave it small. A small MTU also stops Linux using IPv6 on this interface, which avoids a lot of automatic background traffic.
 - Interlocutor holds at most about five seconds' worth of packets (`max_backlog_bytes`). When that is full, new packets are dropped. This is deliberate: it is how TCP learns to slow down.
-- Multicast and broadcast packets are not transmitted, and neither are UDP packets addressed to Interlocutor's own ports (57373 to 57376).
+- Multicast and broadcast packets are not transmitted, and neither are UDP packets addressed to the ports Interlocutor handles itself (57373 voice, 57374 text, 57375 control, 57377 file transfer). Port 57376, the datagram port, is for your own programs and does pass through.
 - Nothing is sent while you are transmitting voice.
 - All stations on a simplex frequency share the channel and there is no automatic channel access. Two stations sending at once will interfere. TCP's acknowledgements are transmissions too.
 - The network interface is available in web interface mode and normal command-line mode, not in `--chat-only` mode.

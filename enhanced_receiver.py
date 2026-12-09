@@ -504,7 +504,8 @@ class EnhancedMessageReceiver:
             elif dst_port == 57375:  # Control
                 self._handle_control_packet(udp_payload, from_station_str, current_time)
             else:
-                # Port 57376 (file transfer) and every other port: data channel
+                # Port 57377 (file transfer), port 57376 (datagram) and
+                # every other port: data channel
                 self._handle_data_packet(ip_frame, from_station_str)
 
         except Exception as e:

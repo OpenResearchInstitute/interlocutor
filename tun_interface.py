@@ -26,9 +26,12 @@ than a 1990s dial-up modem. To keep that workable:
       full, packets are dropped. TCP notices and slows down.
     - Multicast and broadcast packets are not transmitted. Service
       discovery chatter would otherwise fill the channel.
-    - UDP packets addressed to Interlocutor's own ports (57373 to 57376)
-      are not transmitted, so that network traffic cannot masquerade as
-      voice, chat or control messages at the far end.
+    - UDP packets addressed to the ports Interlocutor handles itself
+      (57373 voice, 57374 text, 57375 control, 57377 file transfer) are
+      not transmitted, so that network traffic cannot masquerade as
+      voice, chat, control messages or file pieces at the far end.
+      Port 57376 (datagram) is not one of those: it is the port for
+      general data and passes through like any other.
 
 Everything sent this way is transmitted on amateur radio frequencies
 under this station's call sign. Many common programs encrypt their
@@ -299,7 +302,7 @@ class TunInterface:
         if packet[9] == IP_PROTOCOL_UDP and len(packet) >= header_length + 4:
             dest_port = struct.unpack("!H", packet[header_length + 2:header_length + 4])[0]
             if dest_port in OpulentVoiceProtocolWithIP.RESERVED_UDP_PORTS:
-                return False                        # would look like voice/chat/control
+                return False                        # would look like voice/chat/control/file transfer
         return True
 
     # ------------------------------------------------------------------

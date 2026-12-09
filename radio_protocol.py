@@ -1670,13 +1670,24 @@ class OpulentVoiceProtocolWithIP:
 	PROTOCOL_PORT_VOICE = 57373
 	PROTOCOL_PORT_TEXT = 57374
 	PROTOCOL_PORT_CONTROL = 57375
-	PROTOCOL_PORT_DATA = 57376     # Interlocutor file transfer (priority 4)
+	# The two data ports. Both are lowest priority (priority 4).
+	#
+	# Datagram (a provisional name): general data. Interlocutor adds
+	# nothing to these packets and does not look inside them. A program
+	# sends a UDP packet to this port through the network interface, and
+	# it comes out of the network interface at the far end unchanged.
+	PROTOCOL_PORT_DATAGRAM = 57376
+	#
+	# File transfer: Interlocutor's own Send File, which adds a header
+	# and checksums of its own inside the packet (see file_transfer.py).
+	PROTOCOL_PORT_FILE_TRANSFER = 57377
 
 	# UDP ports that Interlocutor handles itself. Anything else that
-	# arrives over the air belongs to the data channel.
+	# arrives over the air, the datagram port included, belongs to the
+	# data channel and goes to the network interface.
 	RESERVED_UDP_PORTS = (
 		PROTOCOL_PORT_VOICE, PROTOCOL_PORT_TEXT,
-		PROTOCOL_PORT_CONTROL, PROTOCOL_PORT_DATA,
+		PROTOCOL_PORT_CONTROL, PROTOCOL_PORT_FILE_TRANSFER,
 	)
 
 	def __init__(self, station_identifier, dest_ip="192.168.1.100"):

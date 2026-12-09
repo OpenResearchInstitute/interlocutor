@@ -9,7 +9,7 @@ frames (priority 4), and collect the files they send.
 How it rides the air
 --------------------
 A file is cut into pieces ("chunks"). Each chunk travels in its own UDP
-datagram to port 57376, inside an ordinary IP packet, handed to the
+datagram to port 57377, inside an ordinary IP packet, handed to the
 DataChannel like any other data traffic. Chunks are sized so that one
 datagram exactly fills a whole number of 40 ms frames (two by default).
 
@@ -265,7 +265,7 @@ class FileTransferManager:
 
         data_channel.add_producer(self._next_packet)
         data_channel.register_udp_port_sink(
-            OpulentVoiceProtocolWithIP.PROTOCOL_PORT_DATA, self._on_datagram)
+            OpulentVoiceProtocolWithIP.PROTOCOL_PORT_FILE_TRANSFER, self._on_datagram)
         data_channel.add_sender_busy_listener(self._sender_is_busy)
 
         self._watchdog = threading.Thread(target=self._watch_for_stalls, daemon=True)
@@ -374,7 +374,7 @@ class FileTransferManager:
         if datagram is None:
             return None
         ip_packet = self.protocol.create_udp_ip_packet(
-            datagram, OpulentVoiceProtocolWithIP.PROTOCOL_PORT_DATA)
+            datagram, OpulentVoiceProtocolWithIP.PROTOCOL_PORT_FILE_TRANSFER)
         return OutgoingPacket(ip_packet, station_id_bytes=transfer.station_id_bytes)
 
     def station_ids_in_use(self) -> set:
@@ -424,7 +424,7 @@ class FileTransferManager:
     # ------------------------------------------------------------------
 
     def _on_datagram(self, datagram: bytes, from_station: str, ip_packet: bytes) -> None:
-        """DataChannel sink for UDP port 57376."""
+        """DataChannel sink for UDP port 57377."""
         if len(datagram) < COMMON_HEADER.size:
             return
         magic, version, datagram_type, transfer_id = COMMON_HEADER.unpack_from(datagram)

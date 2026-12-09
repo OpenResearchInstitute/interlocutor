@@ -19,6 +19,17 @@ Then open http://localhost:8000
 
 ---
 
+### 8 December 2026 Documentation
+
+#### Two data ports: datagram (57376) and file transfer (57377)
+
+Data now has two ports inside the frame, both at the lowest priority.
+
+- **57376, datagram** (a provisional name): general data. Interlocutor adds nothing to these packets and does not look inside them. A program sends an ordinary UDP packet to port 57376 through the network interface (`--tun`), and it comes out of the network interface at the far end unchanged. This is the port for things like weather station reports from a repeater site or sensor data from a sounding rocket.
+- **57377, file transfer**: Send File, which adds its own header and checksums inside the packet. It used to sit on 57376. Stations must both have this change to exchange files.
+
+The network interface now carries packets addressed to 57376 and refuses packets addressed to 57377.
+
 ### 7 December 2026 Documentation
 
 #### Data frames: the fourth and final priority class joins the party

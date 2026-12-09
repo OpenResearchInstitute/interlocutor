@@ -116,12 +116,12 @@ def test_file_chunk_fills_exactly_the_frames_it_should(stations):
         size = chunk_size_for_frames(frames)
         # 0xFF bytes: no zeros, so COBS overhead is at its worst
         datagram = pack_chunk(1, 0, b"\xff" * size)
-        packet = udp_packet(alice.protocol, datagram, OpulentVoiceProtocolWithIP.PROTOCOL_PORT_DATA)
+        packet = udp_packet(alice.protocol, datagram, OpulentVoiceProtocolWithIP.PROTOCOL_PORT_FILE_TRANSFER)
         assert len(alice.protocol.create_data_frames(packet)) == frames
         assert frames_for_ip_packet(len(packet)) == frames
         # one more byte would spill into another frame
         bigger = udp_packet(alice.protocol, pack_chunk(1, 0, b"\xff" * (size + 1)),
-                            OpulentVoiceProtocolWithIP.PROTOCOL_PORT_DATA)
+                            OpulentVoiceProtocolWithIP.PROTOCOL_PORT_FILE_TRANSFER)
         assert len(alice.protocol.create_data_frames(bigger)) == frames + 1
 
 
@@ -524,7 +524,37 @@ def test_tun_filter(stations, tmp_path):
     assert not tun._should_transmit(packet_to("224.0.0.251", 5353))      # mDNS
     assert not tun._should_transmit(packet_to("255.255.255.255", 67))    # broadcast
     assert not tun._should_transmit(packet_to("10.1.2.3", 57374))        # looks like chat
+    assert not tun._should_transmit(packet_to("10.1.2.3", 57377))        # looks like a file piece
+    assert tun._should_transmit(packet_to("10.1.2.3", 57376))            # datagram port: general data
     assert not tun._should_transmit(b"\x60" + b"\x00" * 39)              # IPv6
+
+
+def test_port_numbers():
+    assert OpulentVoiceProtocolWithIP.PROTOCOL_PORT_DATAGRAM == 57376
+    assert OpulentVoiceProtocolWithIP.PROTOCOL_PORT_FILE_TRANSFER == 57377
+    assert 57376 not in OpulentVoiceProtocolWithIP.RESERVED_UDP_PORTS
+    assert 57377 in OpulentVoiceProtocolWithIP.RESERVED_UDP_PORTS
+
+
+def test_datagram_port_packet_crosses_the_link_unchanged(stations):
+    """
+    A UDP packet to the datagram port (57376) is general data. It must
+    reach the far station's network interface exactly as it was sent,
+    and must not be mistaken for a file transfer.
+    """
+    alice, bob = stations
+    delivered = []
+    bob.channel.set_default_sink(lambda packet, station: delivered.append((station, packet)))
+
+    weather_report = b"temp=21.5C wind=12kt gust=19kt baro=1013.2hPa"
+    packet = udp_packet(alice.protocol, weather_report,
+                        OpulentVoiceProtocolWithIP.PROTOCOL_PORT_DATAGRAM)
+    assert alice.channel.submit(packet)
+    run_air(alice, bob)
+
+    assert delivered == [("W5NYV", packet)]
+    assert packet.endswith(weather_report)
+    assert bob.updates == []          # the file transfer code never saw it
 
 
 def test_tun_address_is_chosen_once_and_kept(stations, tmp_path):
