@@ -14,3 +14,7 @@ audio_config.yaml
 settings.json
 received_files/
 tun_address.yaml
+
+# run logs from traffic generation and simulation
+traffic_generator/*.csv
+!traffic_generator/EXAMPLE_*.csv
