@@ -1,0 +1,4 @@
+# Extra dependency for the traffic generator's robot operator (robot_ptt.py).
+# observer.py needs "websockets", which Interlocutor's own requirements install.
+# make_cue_sheet.py needs only the Python standard library.
+selenium>=4.11

@@ -1,0 +1,37 @@
+# Cue sheet for the Opulent Voice traffic generator
+# Offsets are seconds from a start time given at launch.
+# format_version: 1
+# stations: W6ORI-CDR W5NYV-LMP
+# casting: rotation
+# gap_seconds: 2.0
+# gap_max_seconds: 2.0
+# turnaround_seconds: 1.0
+# doubling_probability: 0.3
+# overlap_min_seconds: 0.5
+# overlap_max_seconds: 3.0
+# min_clip_seconds: 0.2
+# seed: 1
+# skipped_clips: none
+cue,offset_seconds,station,kind,item,length_seconds,doubles_cue,planned_overlap_seconds
+1,0.000,W6ORI-CDR,voice,clip_029.wav,1.529,,
+2,0.765,W5NYV-LMP,voice,clip_030.wav,44.292,1,0.765
+3,48.056,W6ORI-CDR,voice,clip_031.wav,2.742,,
+4,49.427,W5NYV-LMP,voice,clip_032.wav,4.760,3,1.371
+5,57.187,W6ORI-CDR,voice,clip_033.wav,7.839,,
+6,68.026,W5NYV-LMP,voice,clip_034.wav,16.762,,
+7,87.789,W6ORI-CDR,voice,clip_035.wav,6.928,,
+8,97.717,W5NYV-LMP,voice,clip_036.wav,6.049,,
+9,102.211,W6ORI-CDR,voice,clip_037.wav,24.078,8,1.555
+10,124.694,W5NYV-LMP,voice,clip_038.wav,8.699,9,1.595
+11,132.316,W6ORI-CDR,voice,clip_039.wav,0.835,10,1.077
+12,136.393,W5NYV-LMP,voice,clip_040.wav,0.852,,
+13,140.245,W6ORI-CDR,voice,clip_041.wav,5.688,,
+14,143.089,W5NYV-LMP,voice,clip_042.wav,1.504,13,2.844
+15,148.933,W6ORI-CDR,voice,clip_043.wav,5.695,,
+16,157.628,W5NYV-LMP,voice,clip_044.wav,2.008,,
+17,162.636,W6ORI-CDR,voice,clip_045.wav,3.688,,
+18,169.324,W5NYV-LMP,voice,clip_046.wav,2.964,,
+19,175.289,W6ORI-CDR,voice,clip_047.wav,2.140,,
+20,176.359,W5NYV-LMP,voice,clip_048.wav,0.747,19,1.070
+21,180.429,W6ORI-CDR,voice,clip_049.wav,1.035,,
+22,184.464,W5NYV-LMP,voice,clip_050.wav,1.126,,

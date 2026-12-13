@@ -1,0 +1,26 @@
+# Cue sheet for the Opulent Voice traffic generator
+# Offsets are seconds from a start time given at launch.
+# format_version: 1
+# stations: W6ORI-CDR W5NYV-LMP
+# casting: rotation
+# gap_seconds: 2.0
+# gap_max_seconds: 2.0
+# turnaround_seconds: 1.0
+# doubling_probability: 0.0
+# overlap_min_seconds: 0.5
+# overlap_max_seconds: 3.0
+# min_clip_seconds: 0.2
+# seed: 1
+# skipped_clips: none
+cue,offset_seconds,station,kind,item,length_seconds,doubles_cue,planned_overlap_seconds
+1,0.000,W6ORI-CDR,voice,clip_040.wav,0.852,,
+2,3.852,W5NYV-LMP,voice,clip_041.wav,5.688,,
+3,12.540,W6ORI-CDR,voice,clip_042.wav,1.504,,
+4,17.044,W5NYV-LMP,voice,clip_043.wav,5.695,,
+5,25.739,W6ORI-CDR,voice,clip_044.wav,2.008,,
+6,30.747,W5NYV-LMP,voice,clip_045.wav,3.688,,
+7,37.435,W6ORI-CDR,voice,clip_046.wav,2.964,,
+8,43.399,W5NYV-LMP,voice,clip_047.wav,2.140,,
+9,48.540,W6ORI-CDR,voice,clip_048.wav,0.747,,
+10,52.286,W5NYV-LMP,voice,clip_049.wav,1.035,,
+11,56.322,W6ORI-CDR,voice,clip_050.wav,1.126,,
