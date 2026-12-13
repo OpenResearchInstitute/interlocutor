@@ -8,13 +8,15 @@ The traffic source is a **robot operator**: a script that presses Push to Talk o
 
 **Status, December 2026:** voice only, driven through the web interface. Tested with two stations (a Raspberry Pi 5 and an Ubuntu laptop) through the Locus conference server over a local network. Nothing here has been tested over the air yet.
 
-## The three scripts
+## The scripts
 
 | Script | What it does | Writes |
 |---|---|---|
 | `make_cue_sheet.py` | Makes a schedule (a cue sheet) from a list of clips, a list of stations, and pacing settings | the cue sheet |
 | `robot_ptt.py` | Presses Push to Talk and plays clips, either from a list on the command line or from a station's part of a cue sheet | the sent log |
 | `observer.py` | Listens to a running Interlocutor the way its web page does, and records every voice transmission and chat message the station hears | the heard log |
+| `check_station.py` | Checks that a station is ready for a run: sound setup, tools, clock, Interlocutor's station identifier, and clips. Changes nothing. | nothing | 
+| `score_run.py` | After a run, lines up every station's sent log with every other station's heard log | the results file |
 
 A station that only listens needs only `observer.py`.
 
@@ -105,6 +107,20 @@ While the virtual microphone is the default input, a person cannot talk through 
 - **Clocks.** Every station's clock must agree. The robot reports whether the machine says it is synchronized to network time.
 - **Station identifiers.** The `--station` given to the robot must be the identifier Interlocutor is using. The robot does not check this yet.
 
+## Checking a station before a run
+
+On each station:
+
+`python3 check_station.py --station W6ORI-CDR --clips-dir ~/clips --cue-sheet rehearsal.csv`
+
+Add --url http://localhost:8010 if Interlocutor's web interface is not on port 8000.
+
+Each line says OK, NOTE or PROBLEM. It checks that the virtual microphone is the default input and that a program is recording from it, that the robot's tools are installed, that the clock is synchronized, that Interlocutor is running under the station identifier you gave with Push to Talk up, and that this station's clips match the cue sheet.
+
+It also prints a fingerprint of all the clips in the directory. The fingerprint must be the same on every station.
+
+A station that only listens can ignore the sound and clip lines.
+
 ## Clips
 
 Clips are WAV files. They are not part of this repository.
@@ -158,6 +174,23 @@ Stop a robot at any time with Ctrl+C. It releases Push to Talk before it exits. 
 `--doubling 0.3` gives each cue a 30% chance of cutting in on the tail of the cue before it, by a random 0.5 to 3 seconds and never more than half of that clip. `--seed` chooses which cues.
 
 Run any script with `--help` for all of its options.
+
+## Scoring a run with score_run.py
+
+Collect the sent logs and heard logs on one machine, then:
+
+```
+python3 score_run.py \
+    --sent  run1_sent_cdr.csv run1_sent_lmp.csv \
+    --heard W6ORI-CDR=run1_heard_cdr.csv W5NYV-LMP=run1_heard_lmp.csv \
+    --output run1_results.csv
+```
+
+A heard log does not say which station it was recorded on, so each is given as STATION=FILE.
+
+It prints how each station's sending went, then sent against heard for every pair of stations, then every transmission that was not heard exactly as sent. For each of those it says what else was on the air at the time: whether the listening station was itself transmitting, and which other stations were. Over the air, on one frequency, that is the first thing to look at.
+
+The results file has one row for every transmission and every other station.
 
 ## The files
 
