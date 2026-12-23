@@ -1,7 +1,5 @@
 #!/bin/bash
-# Run one cue sheet on n (four) stations over the air, and collect the records.
-# This script will need to be modified for your traffic generation. 
-# This is a reference design to show you how it worked in ORI Remote Labs.
+# Run one cue sheet on all four stations over the air, and collect the records.
 #
 # Usage: ./run_cue_sheet.sh SHEET LABEL     (for example: ./run_cue_sheet.sh rehearsal4.csv r4a)
 #        ./run_cue_sheet.sh --stop          stop every robot and observer on every station
@@ -16,9 +14,18 @@
 #   rows_X.txt          the modem's view at station X, one row per reception
 #   results.csv         sent against heard, from score_run.py
 #
-# The script refuses to start if LABEL has been used before, or if a robot or
-# an observer is already running on any station. If it is interrupted (Ctrl+C),
+# The script refuses to start if LABEL has been used before (here, or in the
+# file names on any station), or if a robot or an observer is already running
+# on any station. A station whose robot stops with an error, for example
+# because the sheet has no cues for it, is reported and left out of the "sent"
+# side of the scoring; it is still scored as a listener. If it is interrupted (Ctrl+C),
 # it stops the robots and observers it started before it exits.
+#
+# History (22 December 2026, later the same day): a run reused a label whose
+# folder here had been moved away. The sheet had no cues for one station, so
+# its robot stopped at once, and that station's sent log from the earlier run
+# with the same label was collected and scored as if it were new. Hence the
+# check for the label on the stations and the check of each robot's result.
 #
 # History (22 December 2026): observers used to be started in the background
 # on the station. A program started that way ignores the interrupt signal, so
@@ -109,6 +116,12 @@ for s in $stations; do
         echo "STOPPED: opv-$s has no ~/$sheet"
         problems=1
     fi
+    old=$(ssh "$(host $s)" "ls ~/${label}_sent_$s.csv ~/${label}_heard_$s.csv 2>/dev/null")
+    if [ -n "$old" ]; then
+        echo "STOPPED: opv-$s already has records with the label $label:"
+        echo "$old"
+        problems=1
+    fi
 done
 if [ $problems -ne 0 ]; then
     echo "Nothing was started. To stop leftover robots and observers: $0 --stop"
@@ -140,12 +153,22 @@ for s in $stations; do
 done
 
 echo "== starting a robot on each station; they run until the sheet is finished"
-robots=""
+declare -A robot
 for s in $stations; do
     ssh "$(host $s)" "$python $generator/robot_ptt.py --cue-sheet ~/$sheet --station ${callsign[$s]} --start-at $start --clips-dir ~/clips --headless --sent-log ~/${label}_sent_$s.csv" > "$out/robot_$s.out" 2>&1 < /dev/null &
-    robots="$robots $!"
+    robot[$s]=$!
 done
-wait $robots     # the robots only; the observers run until they are stopped below
+
+# Wait for the robots only; the observers run until they are stopped below.
+senders=""       # the stations whose robots finished without an error
+for s in $stations; do
+    if wait ${robot[$s]}; then
+        senders="$senders $s"
+    else
+        echo "NOTE: the robot on opv-$s stopped with an error, so opv-$s is not scored as a sender. It said:"
+        sed 's/^/    /' "$out/robot_$s.out"
+    fi
+done
 sleep 5          # let the last hang time finish and the observers write their last rows
 
 echo "== stopping the observers and collecting the records"
@@ -164,14 +187,23 @@ for s in $stations; do
 done
 
 for s in $stations; do
-    scp -q "$(host $s):${label}_sent_$s.csv" "$(host $s):${label}_heard_$s.csv" "$out/"
+    scp -q "$(host $s):${label}_heard_$s.csv" "$out/"
     ssh "$(host $s)" "tail -n +$(( ${mark[$s]} + 1 )) ~/${modem_log[$s]}" | grep -a '' | awk -f "$here/rows.awk" > "$out/rows_$s.txt"
 done
 
 if [ ! -f "$here/score_run.py" ]; then scp -q "$(host a):interlocutor/traffic_generator/score_run.py" "$here/"; fi
-python3 "$here/score_run.py" \
-    --sent "$out/${label}_sent_a.csv" "$out/${label}_sent_b.csv" "$out/${label}_sent_c.csv" "$out/${label}_sent_d.csv" \
-    --heard "${callsign[a]}=$out/${label}_heard_a.csv" "${callsign[b]}=$out/${label}_heard_b.csv" \
-            "${callsign[c]}=$out/${label}_heard_c.csv" "${callsign[d]}=$out/${label}_heard_d.csv" \
-    --output "$out/results.csv"
+sent_logs=()
+for s in $senders; do
+    scp -q "$(host $s):${label}_sent_$s.csv" "$out/"
+    sent_logs+=( "$out/${label}_sent_$s.csv" )
+done
+heard_logs=()
+for s in $stations; do
+    heard_logs+=( "${callsign[$s]}=$out/${label}_heard_$s.csv" )
+done
+if [ ${#sent_logs[@]} -eq 0 ]; then
+    echo "STOPPED: no robot finished without an error, so there is nothing to score."
+    exit 1
+fi
+python3 "$here/score_run.py" --sent "${sent_logs[@]}" --heard "${heard_logs[@]}" --output "$out/results.csv"
 echo "== everything is in $out"
