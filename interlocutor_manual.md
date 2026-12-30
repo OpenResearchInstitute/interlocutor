@@ -774,7 +774,7 @@ Attempt 10: 30.0 seconds (max reached)
 - Project repository: https://github.com/OpenResearchInstitute/interlocutor
 - Open Research Institute: https://www.openresearch.institute/getting-started
 - Community forums and discussions on our Slack (see getting-started above)
-- Opulent Voice Protocol documentation: 
+- Opulent Voice Protocol specification: https://github.com/OpenResearchInstitute/opulent-voice-specification
 
 ### Support Channels
 - GitHub Issues for bug reports
